@@ -4,7 +4,7 @@
 
 1. **Ingest (Data Source Layer):** Fetch history (2019–2026) from the APIs, cache the raw responses and publish them to Kafka. A live producer adds new prices and forecasts continuously.
 2. **Streaming into storage (Spark Structured Streaming):** Consume the Kafka topics, parse the JSON and upsert by key into MongoDB time-series collections.
-3. **Clean & merge (Spark batch):** Check the time grid (UTC), handle gaps and outliers, join prices, weather, generation and holidays. Write Parquet snapshots for ML.
+3. **Clean & merge (Spark batch):** Check the time grid (UTC), handle gaps and outliers, join prices, weather, ENTSO-E grid forecasts and holidays. Write Parquet snapshots for ML.
 4. **Exploratory analysis:** Price distributions, number of negative hours per year, price vs. solar and wind scatter plots, typical daily and weekly profiles, and correlations.
 5. **Feature engineering (Spark window functions):** Lag features, rolling averages, hour, weekday, month, holiday flag, and "sun + wind" combined indicators.
 6. **Machine learning (Spark MLlib / scikit-learn):**

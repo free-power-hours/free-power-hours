@@ -62,7 +62,12 @@ def fetch_year(kind: str, year: int, refresh: bool = False) -> dict:
     path = CACHE_DIR / kind / f"{year}.json"
     current_year = datetime.now(timezone.utc).year
     if path.exists() and not refresh and year != current_year:
-        return json.loads(path.read_text(encoding="utf-8"))
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        # A file fetched during its own year stops at that day: only a fetch at least a week
+        # after the year ended is complete (the weather archive lags ~5 days). Otherwise fetch
+        # again (once, then the cache is final).
+        if datetime.fromisoformat(cached["fetched_at"]) >= datetime(year + 1, 1, 8, tzinfo=timezone.utc):
+            return cached
 
     end = f"{year}-12-31"
     if year == current_year:  # archive lags a few days behind today

@@ -20,15 +20,16 @@ Electricity on the Austrian day-ahead market is becoming more volatile and negat
 
 ## Overview
 
-**APIs → Python producers → Kafka → Spark Structured Streaming → MongoDB → Spark / pandas → ML → Jupyter notebooks**
+**APIs → Python producers → Kafka → Spark Structured Streaming → MongoDB → Spark batch → Parquet → Spark MLlib → live scoring → Jupyter notebooks**
 
-| Layer | What | Status |
+| Layer | What | Notebook |
 |---|---|---|
-| ① Data Source | aWATTar prices, Open-Meteo weather (10 AT/DE locations); later ENTSO-E generation/load and holidays | ✅ aWATTar, Open-Meteo |
-| Streaming | Kafka topics as the hand-over between data source and storage | ✅ producers |
-| ② Storage | MongoDB time-series collections, Parquet | open |
-| ③ Processing / Analytics | Spark (cleaning, joins, window features), classification "cheap/negative hour" + price regression | open |
-| ④ Output | Notebooks, charts, live "tomorrow's cheap hours" demo, savings calculator | open |
+| ① Data Source | aWATTar prices, Open-Meteo weather (10 AT/DE locations: archive, historical forecasts, live forecast), ENTSO-E grid forecasts (load, wind/solar) and prices for AT/DE-LU, AT/DE public holidays | [01_data_sources](notebooks/01_data_sources.ipynb) |
+| Streaming | Kafka topics as the hand-over between the layers; backfill + live producer every 15 min | [01](notebooks/01_data_sources.ipynb), [02](notebooks/02_storage.ipynb) |
+| ② Storage | MongoDB: collections keyed by the Kafka key (upsert) + time-series collections for forecast/prediction history | [02_storage](notebooks/02_storage.ipynb) |
+| ③ Processing | Spark batch: data quality checks, cleaning, joins, window features → Parquet | [03_processing](notebooks/03_processing.ipynb) |
+| ③ Analytics | Exploration; classification "price ≤ 0" + price regression with Spark MLlib, compared with a naive baseline | [04_exploration](notebooks/04_exploration.ipynb), [05_training](notebooks/05_training.ipynb) |
+| ④ Output | Live 7-day "free power hours" chart, savings calculator, story + Big Data reflection | [06_live_prediction](notebooks/06_live_prediction.ipynb), [07_savings](notebooks/07_savings.ipynb), [08_story](notebooks/08_story.ipynb) |
 
 | Documentation | Content |
 |---|---|
@@ -45,7 +46,7 @@ Electricity on the Austrian day-ahead market is becoming more volatile and negat
 Requirements: Docker Desktop and the VS Code extension **Dev Containers**.
 
 1. Open the folder in VS Code → `F1` → **Dev Containers: Reopen in Container**. The first build takes a few minutes. It starts MongoDB, Kafka and Kafka UI, provides Python 3.12 and Java 17 (for PySpark), and installs `requirements.txt`.
-2. Add the ENTSO-E token to `.env`. If the file is missing, it is created from `.env.example`.
+2. `.env` is created from `.env.example` if it is missing. Put your ENTSO-E security token there (`ENTSOE_TOKEN=...`, free after registering at the ENTSO-E Transparency Platform); aWATTar and Open-Meteo need no key.
 3. Open `notebooks/01_data_sources.ipynb` and select the kernel **Python 3.12 (/usr/local/bin/python)**.
 
 ### Option B – Local Python + Docker services
@@ -76,19 +77,30 @@ python -m src.ingest.stream backfill openmeteo --kind historical_forecast --star
 python -m src.ingest.stream live --interval 900
 ```
 
-### Training and live prediction
+> **Kafka data location:** Kafka now stores its log on the `kafka-data` volume (`KAFKA_LOG_DIRS` in `docker-compose.yml`). A Kafka container created before that change kept its data in `/tmp` inside the container; the next `docker compose up -d` re-creates it with empty topics. Then delete `data/checkpoints/`, re-run step 2 (backfill from the raw cache, a few minutes) and step 4 below. MongoDB keeps its data, and the upsert makes the replay idempotent.
 
-1. Run [notebooks/training.ipynb](notebooks/training.ipynb). It reads prices and historical forecasts from Kafka, compares three models and saves the best one to `models/cheap_hours`.
-2. Start the live feed (step 3 above) and, in a second terminal, the scoring job:
+### Storage, processing, training and live prediction
+
+```bash
+# 4) Kafka → MongoDB (Spark Structured Streaming, upsert by key); --once = process what is there, then stop
+python -m src.storage.kafka_to_mongo --once
+
+# 5) MongoDB → quality checks, cleaning, features → Parquet in data/curated/
+python -m src.processing.curate
+```
+
+6. Run [notebooks/05_training.ipynb](notebooks/05_training.ipynb). It trains on `data/curated/training/` (time-based split: train 2023–2024, validation 2025-H1, test from 2025-07), compares the models with a naive baseline and saves the chosen classifier to `models/cheap_hours` and the price model to `models/price_regression`.
+7. With the live feed (step 3) running, start the scoring job, and keep the storage job running so predictions also land in MongoDB:
 
 ```bash
 python -m src.predict                    # scores every new forecast -> topic predictions.cheap_hours
 python -m src.predict --once --from-beginning   # score the forecasts already in Kafka, then exit
+python -m src.storage.kafka_to_mongo     # continuous: stores new prices, forecasts and predictions
 ```
 
-Both use the same feature code ([src/features.py](src/features.py)), so the live model sees the same columns as in training. The job prints the upcoming hours with `p_negative >= 0.3` (change with `--threshold`).
+Training and live scoring use the same feature code ([src/features.py](src/features.py)), so the live model sees the same columns as in training. The job prints the upcoming hours with `p_negative` at or above the threshold (default 0.1, chosen on the validation period; change with `--threshold`).
 
-3. Open [notebooks/live_prediction.ipynb](notebooks/live_prediction.ipynb) and run all cells: a chart of the next 7 days (probability per hour, actual prices where known) that refreshes every minute. Stop it with the notebook's Interrupt button.
+8. Open [notebooks/06_live_prediction.ipynb](notebooks/06_live_prediction.ipynb): a chart of the next 7 days (probability per hour, predicted and actual prices) and a replay of an unseen summer week. Set `LIVE_ROUNDS = None` in the last cell to refresh every minute.
 
 ## Repository Structure
 
@@ -97,26 +109,29 @@ docker-compose.yml   all services: MongoDB, Kafka, Kafka UI, dev container, opti
 .devcontainer/       VS Code Dev Container configuration
 docs/                team documentation (architecture, data contract, data sources)
 src/ingest/          Data Source Layer: config, API clients, Kafka producer, stream CLI
-src/features.py      feature engineering shared by training and live scoring
-src/predict.py       live scoring job: openmeteo.forecast -> model -> predictions.cheap_hours
-notebooks/           01_data_sources, training, live_prediction, then 02_storage, 03_processing, 05_story
-models/              trained Spark ML models (regenerated by the training notebook, git-ignored)
+src/storage/         Storage Layer: MongoDB collections, Spark streaming job Kafka -> MongoDB
+src/processing/      Processing Layer: quality checks, Spark batch job MongoDB -> Parquet
+src/features.py      feature engineering (incl. window features, holidays), shared by training and live scoring
+src/spark.py         shared Spark session (connectors, UTC) and Kafka reader
+src/predict.py       live scoring job: openmeteo.forecast -> models -> predictions.cheap_hours
+notebooks/           01_data_sources … 08_story (one per layer/step, executed with outputs)
+models/              trained Spark ML models (regenerated by 05_training, git-ignored)
 data/raw/            raw API responses with fetch metadata (cache, git-ignored)
-data/curated/        cleaned data (Parquet, git-ignored)
+data/curated/        curated Parquet tables (regenerated by src.processing.curate, git-ignored)
+data/checkpoints/    Spark streaming checkpoints (git-ignored)
 ```
 
 ## Required Components – Checklist
 
 | Requirement | How we cover it |
 |---|---|
-| ≥ 2 data sources | aWATTar, Open-Meteo (implemented); ENTSO-E, holidays (phase 2) |
-| Web API / scraping | Three REST APIs |
-| NoSQL | MongoDB time-series collections |
-| Spark | Structured Streaming (Kafka → MongoDB), window functions, MLlib |
-| Machine learning | Classification (cheap or negative hour) + price regression |
+| ≥ 2 data sources | aWATTar, Open-Meteo (3 endpoints), ENTSO-E Transparency Platform (load and wind/solar forecasts, day-ahead prices), public holiday calendar |
+| Web API / scraping | REST APIs (aWATTar; Open-Meteo archive, historical forecast and forecast) |
+| NoSQL | MongoDB: keyed collections + time-series collections |
+| Spark | Structured Streaming (Kafka → MongoDB, live scoring), batch processing with window functions, MLlib |
+| Machine learning | Classification (price ≤ 0) + price regression; time-based split, naive baseline, "4 cheapest hours per day" |
 | Streaming (extra) | Kafka topics + live producer + live scoring with Spark Structured Streaming |
 
 ## Libraries
 
-Pinned in [requirements.txt](requirements.txt): `requests`, `pandas`, `numpy`, `matplotlib`, `python-dotenv`, `confluent-kafka`, `jupyterlab`, `ipykernel`, `nbconvert`, `pyspark` (the `spark-sql-kafka` connector is downloaded by Spark on first start).
-To be added in phase 2: `pymongo`, `entsoe-py`, `holidays`, `pyarrow`, `scikit-learn`.
+Pinned in [requirements.txt](requirements.txt): `requests`, `pandas`, `numpy`, `matplotlib`, `python-dotenv`, `confluent-kafka`, `jupyterlab`, `ipykernel`, `nbconvert`, `pyspark`, `pymongo`, `holidays`, `pyarrow`, `plotly`. The Spark connectors for Kafka and MongoDB are downloaded by Spark on first start (versions in [src/ingest/config.py](src/ingest/config.py)).

@@ -37,7 +37,14 @@ TOPICS = {
     "openmeteo_archive":              "openmeteo.archive",              # key: location|ts
     "openmeteo_historical_forecast":  "openmeteo.historical_forecast",  # key: location|ts
     "openmeteo_forecast":             "openmeteo.forecast",             # key: location|ts (re-sent per forecast run)
+    "entsoe_forecast":                "entsoe.forecast",                # key: area|ts (load + wind/solar forecast)
+    "entsoe_prices":                  "entsoe.prices",                  # key: ts (AT day-ahead price, cross-check)
 }
+
+# Spark connector for Kafka; Scala 2.12 / version must match the installed PySpark (3.5.3).
+SPARK_KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3"
+# Official MongoDB Spark connector (10.x API, `spark.read.format("mongodb")`); Scala 2.12, supports Spark 3.5.
+SPARK_MONGO_PACKAGE = "org.mongodb.spark:mongo-spark-connector_2.12:10.7.0"
 
 # Generic client name; don't put personal contact details here.
 USER_AGENT = "free-power-hours-student-project/0.1"
@@ -47,7 +54,7 @@ USER_AGENT = "free-power-hours-student-project/0.1"
 # Docs: https://www.awattar.at/services/api
 # GET /v1/marketdata?start=<epoch ms>&end=<epoch ms>
 # Response: {"object": "list", "data": [{start_timestamp, end_timestamp, marketprice, unit}]}
-# Fair use: ~100 requests/day -> we fetch one month per request and cache it.
+# Fair use: ~100 requests/day -> we fetch one calendar year per request and cache it.
 # ---------------------------------------------------------------------------
 AWATTAR_URL = "https://api.awattar.at/v1/marketdata"
 AWATTAR_HISTORY_START = "2019-01-01"
@@ -95,8 +102,32 @@ LOCATIONS = {
 }
 
 # ---------------------------------------------------------------------------
-# Source 3 (phase 2): ENTSO-E Transparency Platform
+# Source 3: ENTSO-E Transparency Platform - TSO day-ahead forecasts + day-ahead prices
 # Docs: https://transparency.entsoe.eu/content/static_content/Static%20content/web%20api/Guide.html
+# GET /api?securityToken=<token>&documentType=..&periodStart=yyyyMMddHHmm&periodEnd=.. (UTC)
+# Response: XML (GL_MarketDocument / Publication_MarketDocument; Acknowledgement_MarketDocument
+# with reason code 999 = no data). Max. 1 year per request, ~400 requests/min per token.
 # ---------------------------------------------------------------------------
 ENTSOE_URL = "https://web-api.tp.entsoe.eu/api"
 ENTSOE_AREAS = {"AT": "10YAT-APG------L", "DE_LU": "10Y1001A1001A82H"}
+ENTSOE_HISTORY_START = "2019-01-01"
+# kind -> fixed request parameters, the parameter(s) that take the area code, and the areas we fetch.
+ENTSOE_KINDS = {
+    # Day-ahead total load forecast (Art. 6.1.b), published <= 2 h before day-ahead gate closure
+    "load_forecast": {"params": {"documentType": "A65", "processType": "A01"},
+                      "area_params": ["outBiddingZone_Domain"], "areas": ["AT", "DE_LU"]},
+    # Day-ahead wind & solar generation forecast (Art. 14.1.d), published by 18:00 the day before
+    "wind_solar_forecast": {"params": {"documentType": "A69", "processType": "A01"},
+                            "area_params": ["in_Domain"], "areas": ["AT", "DE_LU"]},
+    # Day-ahead prices (Art. 12.1.d) - cross-check for aWATTar
+    "prices": {"params": {"documentType": "A44"},
+               "area_params": ["in_Domain", "out_Domain"], "areas": ["AT"]},
+}
+# ENTSO-E production types (psrType) in the wind & solar forecast -> our column names
+ENTSOE_PSR_COLUMNS = {
+    "B16": "solar_forecast_mw",
+    "B18": "wind_offshore_forecast_mw",
+    "B19": "wind_onshore_forecast_mw",
+}
+ENTSOE_FORECAST_COLUMNS = ["load_forecast_mw", "solar_forecast_mw",
+                           "wind_onshore_forecast_mw", "wind_offshore_forecast_mw"]

@@ -12,25 +12,29 @@ flowchart LR
         R[("raw cache<br/>data/raw/*.json")]
     end
     subgraph K["Streaming"]
-        T["Kafka topics<br/>awattar.prices<br/>openmeteo.*"]
+        T["Kafka topics<br/>awattar.prices<br/>openmeteo.*<br/>entsoe.*"]
+        TP["Kafka topic<br/>predictions.cheap_hours"]
     end
     subgraph ST["② Storage Layer"]
-        M[("MongoDB<br/>time-series collections")]
-        Q[("Parquet<br/>data/curated")]
+        SS["Spark Structured Streaming<br/>src/storage/kafka_to_mongo"]
+        M[("MongoDB<br/>collections + time-series history")]
     end
     subgraph PR["③ Processing / Analytics"]
-        SS["Spark Structured Streaming<br/>Kafka → MongoDB"]
-        B["Spark batch / pandas<br/>clean · join · features"]
-        ML["Spark MLlib / scikit-learn"]
+        B["Spark batch<br/>src/processing: quality · clean · join · window features"]
+        Q[("Parquet<br/>data/curated")]
+        ML["Spark MLlib<br/>notebooks/05_training"]
+        LS["Live scoring<br/>src/predict (Spark Structured Streaming)"]
     end
     subgraph OUT["④ Output"]
-        N["Jupyter notebooks<br/>charts · demo · savings"]
+        N["Jupyter notebooks<br/>EDA · model · live chart · savings · story"]
     end
     A & O & E --> P
     P <--> R
     P --> T --> SS --> M
     M --> B --> Q --> ML --> N
-    M --> N
+    T -->|openmeteo.forecast| LS --> TP --> SS
+    ML -->|models/| LS
+    TP --> N
 ```
 
 ## Which tool for what
@@ -39,10 +43,12 @@ flowchart LR
 |---|---|---|
 | Call APIs, parse JSON, flatten into rows | **requests + pandas** | Each response is small (≤ ~90k rows); pandas is the simplest way to turn it into rows |
 | Transport, buffering, replay | **Kafka** (`confluent-kafka` producer) | Durable log; decouples the data sources from processing |
-| Kafka → MongoDB | **Spark Structured Streaming** | Reads the topics continuously, parses JSON, upserts by key |
-| Clean, deduplicate, join, window features | **Spark (batch)** | Required component; window functions for lag/rolling features |
-| Storage | **MongoDB** time-series collections + **Parquet** | NoSQL storage for measurements; columnar files for ML |
-| Exploration, plots, small ML experiments | **pandas, matplotlib, scikit-learn** | Fast iteration in notebooks on the stored data |
+| Kafka → MongoDB | **Spark Structured Streaming** + `pymongo` bulk writes (`foreachBatch`) | Reads all topics continuously, keeps the newest message per key, upserts by key |
+| Read MongoDB into Spark | **MongoDB Spark connector** | Spark reads the collections directly; filters can run inside MongoDB |
+| Quality checks, clean, join, window features | **Spark (batch)** | Required component; window functions for rolling, daily and ramp features |
+| Storage | **MongoDB** (regular collections keyed by the Kafka key, time-series collections for append-only histories) + **Parquet** | NoSQL storage for measurements; columnar files for EDA and ML |
+| Model training, live scoring | **Spark MLlib**, Spark Structured Streaming | Same feature code (`src/features.py`) in training and live |
+| Exploration, plots | **pandas, matplotlib, plotly** | The curated tables are small enough for pandas; Spark did the heavy lifting upstream |
 
 pandas is **not** a stream processor: it works on data that is already in memory and cannot read from Kafka continuously. That is why the hand-over is Kafka → Spark.
 
@@ -54,7 +60,7 @@ pandas is **not** a stream processor: it works on data that is already in memory
 | Spark | **Yes** – "Components to be used" | Mandatory |
 | Kafka / streaming | No | Kept, but used narrowly |
 
-Kafka is optional. We keep it because the team wants a streaming component, it gives a strong *Velocity* argument and a live demo, and it is a clean hand-over between team members. To keep the risk low, **only one Spark streaming job** reads Kafka and writes to MongoDB. All analysis and ML runs in batch on the stored data. If time gets short, Kafka can be dropped: the producers can write to MongoDB directly, and nothing downstream changes.
+Kafka is optional. We keep it because the team wants a streaming component, it gives a strong *Velocity* argument and a live demo, and it is a clean hand-over between team members. To keep the risk low, **one Spark streaming job** (`src/storage/kafka_to_mongo.py`) reads all topics and writes to MongoDB, and a second one (`src/predict.py`) scores live forecasts. All analysis and ML runs in batch on the stored data (MongoDB → Spark → Parquet). If time gets short, Kafka can be dropped: the producers can write to MongoDB directly, and nothing downstream changes.
 
 The data sources themselves are slow (prices once per day, forecasts hourly), so the stream is low-frequency. The architecture would carry 15-minute or real-time data unchanged. We discuss this honestly in the Big Data reflection.
 
@@ -95,6 +101,19 @@ A loop that runs every 15 minutes:
 - If an API or Kafka is briefly unavailable, the error is printed and the next cycle tries again.
 
 Message formats and keys: see [data-contract.md](data-contract.md).
+
+## Storage: why two kinds of MongoDB collections
+
+The data contract says consumers must **upsert by key**: a backfill re-run or a price correction sends the same key again, and only the newest value may remain. MongoDB time-series collections cannot do that (tested on MongoDB 7.0: no upserts, no single-document updates, no unique indexes; see [02_storage](../notebooks/02_storage.ipynb)). Therefore:
+
+- **Regular collections** with `_id` = Kafka key for everything that is upserted: `prices`, `weather_archive`, `weather_historical_forecast`, `weather_forecast` (latest poll), `predictions` (latest score).
+- **Time-series collections** for the append-only histories, where every version is kept: `weather_forecast_history` (every live forecast poll, with lead time) and `predictions_history`.
+
+Collection details: [data-contract.md](data-contract.md#mongodb-collections).
+
+## Processing: MongoDB → Parquet
+
+`python -m src.processing.curate` reads MongoDB with Spark, runs the data quality checks (`src/processing/quality.py`: completeness, duplicates, DST, plausibility, outliers, coverage), and writes the curated Parquet tables to `data/curated/` (`prices`, `weather_archive_hourly`, `training`, `quality_report`). The ML notebook trains on `training/`, which is built with the same `weather_features()` as live scoring.
 
 ## Infrastructure
 

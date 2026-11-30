@@ -13,7 +13,11 @@ nbconvert==7.17.2
 
 # Phase 2
 pyspark==3.5.3             # Spark MLlib + Structured Streaming (needs Java 17)
+pymongo==4.20.2            # MongoDB driver (storage job writes, notebook queries)
+holidays==0.109            # AT/DE public holidays as features (src/features.py)
+pyarrow==26.0.1            # Parquet for pandas: notebooks read the curated tables in data/curated/
+plotly==7.2.0              # interactive charts in the exploratory analysis (notebooks/04_exploration.ipynb)
+# Spark connectors are Maven packages, downloaded by Spark on first start (see src/ingest/config.py):
+#   org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3, org.mongodb.spark:mongo-spark-connector_2.12:10.7.0
 
-# Phase 2 - add when needed:
-# pymongo, entsoe-py, holidays, pyarrow, scikit-learn
-# (pyspark comes with the Docker image quay.io/jupyter/pyspark-notebook:spark-3.5.3)
+# (pyspark also comes with the Docker image quay.io/jupyter/pyspark-notebook:spark-3.5.3)

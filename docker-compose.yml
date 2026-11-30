@@ -39,6 +39,9 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       # Keep all messages forever: Kafka is our replayable raw log.
       KAFKA_LOG_RETENTION_MS: -1
+      # Store the log on the named volume below (the image default is /tmp inside the container,
+      # which is lost when the container is re-created).
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafka-data:/var/lib/kafka/data
 
