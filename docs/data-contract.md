@@ -50,7 +50,7 @@ Example:
 | `location` | string | | Location key, see [data-sources.md](data-sources.md#locations) |
 | `country` | string | | `AT` or `DE` |
 | `temperature_2m` | float | °C | |
-| `shortwave_radiation` | float | W/m² | Mean over the preceding hour |
+| `shortwave_radiation` | float | W/m² | Mean over the **preceding** hour (ts 13:00 = 12:00–13:00). Prices use the hour *starting* at `ts`, so the curated tables shift radiation by −1 h (`features.align_to_price_hour`) |
 | `direct_radiation` | float | W/m² | |
 | `cloud_cover` | int | % | |
 | `wind_speed_10m` | float | km/h | |
@@ -199,14 +199,14 @@ The Processing Layer job [`src/processing/curate.py`](../src/processing/curate.p
 
 **Common rules:** one row per **UTC hour**, key `ts` (Parquet `TIMESTAMP_MICROS`, UTC-adjusted → pandas `datetime64[us, UTC]`). Partitioned by UTC `year` (`<table>/year=2024/…parquet`, one file per year; pandas returns `year` as a categorical). Only hours with complete data: no gaps are filled and all 10 weather locations must be present. Outliers (2022 crisis spikes, −500 €/MWh hours) are real prices and kept. Local calendar columns use **Europe/Vienna**.
 
-| Table | Rows (2026-11-30) | Period | Source | Use |
+| Table | Rows (2026-12-02) | Period | Source | Use |
 |---|---|---|---|---|
-| `prices/` | 69,383 | 2019-01-01 → day-ahead end | `prices` | price analysis, savings, naive baseline |
-| `weather_archive_hourly/` | 69,240 | 2019-01-01 → archive end (~6 days lag) | `weather_archive` ⋈ prices | exploratory analysis (actual weather) |
-| `training/` | 42,936 | 2022-01-01 → historical-forecast end | `weather_historical_forecast` ⋈ prices | ML training / evaluation (weather-only model) |
-| `grid_forecast/` | 69,408 | 2019-01-01 → end of the published forecasts (≈ end of tomorrow) | `entsoe_forecast` | D+1 model features (`src.features.grid_features`), explanatory renewable features |
+| `prices/` | 69,431 | 2019-01-01 → day-ahead end | `prices` | price analysis, savings, naive baseline |
+| `weather_archive_hourly/` | 69,287 | 2019-01-01 → archive end (~6 days lag) | `weather_archive` ⋈ prices | exploratory analysis (actual weather) |
+| `training/` | 42,983 | 2022-01-01 → historical-forecast end | `weather_historical_forecast` ⋈ prices | ML training / evaluation (weather-only model) |
+| `grid_forecast/` | 69,456 | 2019-01-01 → end of the published forecasts (≈ end of tomorrow) | `entsoe_forecast` | D+1 model features (`src.features.grid_features`), explanatory renewable features |
 | `quality_report.parquet` | ~30 | – | all four | data quality status of the snapshot |
-| `test_predictions/` | 12,288 | 2025-07-01 → `training/` end | written by `notebooks/05_training.ipynb`, not by `curate` | savings analysis (model vs. naive on unseen hours) |
+| `test_predictions/` | 12,335 | 2025-07-01 → `training/` end | written by `notebooks/05_training.ipynb`, not by `curate` | savings analysis (model vs. naive on unseen hours) |
 
 ```python
 import pandas as pd
@@ -236,7 +236,7 @@ train_2025 = spark.read.parquet("data/curated/training").filter("year = 2025")  
 | Column | Type | Description |
 |---|---|---|
 | `ts` | timestamp (UTC) | Hour |
-| `<location>_rad`, `_wind`, `_temp`, `_cloud` | double | Per location (`vienna`, `parndorf`, `linz`, `graz`, `innsbruck`, `hamburg`, `husum`, `berlin`, `munich`, `stuttgart`): `shortwave_radiation` W/m², `wind_speed_100m` km/h, `temperature_2m` °C, `cloud_cover` %. Same names as the ML features |
+| `<location>_rad`, `_wind`, `_temp`, `_cloud` | double | Per location (`vienna`, `parndorf`, `linz`, `graz`, `innsbruck`, `hamburg`, `husum`, `berlin`, `munich`, `stuttgart`): `shortwave_radiation` W/m² (mean over the price hour `ts`…`ts`+1 h, i.e. the Open-Meteo value of `ts`+1 h), `wind_speed_100m` km/h, `temperature_2m` °C, `cloud_cover` %. Same names as the ML features |
 | `de_solar_sum`, `de_wind_mean`, `at_solar_sum` | double | Sum of radiation Munich+Stuttgart+Berlin, mean wind Husum+Hamburg+Berlin, sum of radiation over the 5 AT locations (same definitions as the features) |
 | `at_wind_mean`, `de_temp_mean`, `at_temp_mean` | double | Mean wind of the AT locations, mean temperature DE / AT |
 | `price_eur_mwh`, `is_negative`, `local_time`, `local_date`, `hour`, `weekday`, `month`, `weekend`, `holiday_at`, `holiday_de`, `year` | | From `prices/` (inner join on `ts`) |

@@ -60,28 +60,47 @@ pip install -r requirements.txt
 jupyter lab
 ```
 
-### Fetching data
+### Running everything with one command
+
+Inside the dev container (Spark needs Java; MongoDB and Kafka must be running):
 
 ```bash
-# 1) APIs → raw cache data/raw/ (re-runs make no API calls)
+python -m src.pipeline                 # all steps: fetch → publish → store → curate → train → score → notebooks
+python -m src.pipeline --from curate   # continue from a step (e.g. after a code change in the processing layer)
+python -m src.pipeline --only fetch    # single steps; --list shows all steps
+python -m src.pipeline live            # live demo: producer + storage job + scoring in one terminal, Ctrl+C stops all
+```
+
+| Step | What happens | Command it runs |
+|---|---|---|
+| `fetch` | APIs → raw cache `data/raw/` (only missing years and the current year are requested) | `src.ingest.awattar`, `src.ingest.openmeteo` (archive, historical_forecast), `src.ingest.entsoe` |
+| `publish` | Raw cache → Kafka: full history if a topic is empty, otherwise only the current year; then one live poll | `src.ingest.stream backfill …`, `src.ingest.stream live --once` |
+| `store` | Kafka → MongoDB (Spark Structured Streaming, upsert by key) | `src.storage.kafka_to_mongo --once` |
+| `curate` | MongoDB → 30 quality checks → curated Parquet in `data/curated/` | `src.processing.curate` |
+| `train` | Executes `notebooks/05_training.ipynb` → models in `models/` | `nbconvert --execute` |
+| `score` | Scores the current forecast, stores the predictions | `src.predict --once`, `src.storage.kafka_to_mongo --once` |
+| `notebooks` | Executes the other notebooks (01–04, 06–08) in place, outputs saved | `nbconvert --execute` |
+
+The first run takes about 30–60 minutes. The pipeline prints every command, stops at the first error and tells you which `--from` step to continue with.
+
+### Running the steps by hand
+
+```bash
+# 1) APIs → raw cache data/raw/ (re-runs make no API calls for complete years)
 python -m src.ingest.awattar   --start 2019-01-01 --end 2027-01-01
 python -m src.ingest.openmeteo --kind archive             --start 2019-01-01 --end 2026-12-31
 python -m src.ingest.openmeteo --kind historical_forecast --start 2022-01-01 --end 2026-12-31
+python -m src.ingest.entsoe    --start 2019-01-01 --end 2027-01-01      # needs ENTSOE_TOKEN in .env
 
 # 2) Raw cache → Kafka
 python -m src.ingest.stream backfill awattar   --start 2019-01-01 --end 2027-01-01
 python -m src.ingest.stream backfill openmeteo --kind archive             --start 2019-01-01 --end 2026-12-31
 python -m src.ingest.stream backfill openmeteo --kind historical_forecast --start 2022-01-01 --end 2026-12-31
+python -m src.ingest.stream backfill entsoe    --start 2019-01-01 --end 2027-01-01
 
-# 3) Live feed: new prices + forecasts every 15 min (Ctrl+C to stop)
+# 3) Live feed: new prices, weather and grid forecasts every 15 min (Ctrl+C to stop; --once = one poll)
 python -m src.ingest.stream live --interval 900
-```
 
-> **Kafka data location:** Kafka now stores its log on the `kafka-data` volume (`KAFKA_LOG_DIRS` in `docker-compose.yml`). A Kafka container created before that change kept its data in `/tmp` inside the container; the next `docker compose up -d` re-creates it with empty topics. Then delete `data/checkpoints/`, re-run step 2 (backfill from the raw cache, a few minutes) and step 4 below. MongoDB keeps its data, and the upsert makes the replay idempotent.
-
-### Storage, processing, training and live prediction
-
-```bash
 # 4) Kafka → MongoDB (Spark Structured Streaming, upsert by key); --once = process what is there, then stop
 python -m src.storage.kafka_to_mongo --once
 
@@ -90,7 +109,7 @@ python -m src.processing.curate
 ```
 
 6. Run [notebooks/05_training.ipynb](notebooks/05_training.ipynb). It trains on `data/curated/training/` (time-based split: train 2023–2024, validation 2025-H1, test from 2025-07), compares the models with a naive baseline and saves the chosen classifier to `models/cheap_hours` and the price model to `models/price_regression`.
-7. With the live feed (step 3) running, start the scoring job, and keep the storage job running so predictions also land in MongoDB:
+7. With the live feed (step 3) running, start the scoring job, and keep the storage job running so predictions also land in MongoDB (or all three at once: `python -m src.pipeline live`):
 
 ```bash
 python -m src.predict                    # scores every new forecast -> topic predictions.cheap_hours
@@ -101,6 +120,8 @@ python -m src.storage.kafka_to_mongo     # continuous: stores new prices, foreca
 Training and live scoring use the same feature code ([src/features.py](src/features.py)), so the live model sees the same columns as in training. The job prints the upcoming hours with `p_negative` at or above the threshold (default 0.1, chosen on the validation period; change with `--threshold`).
 
 8. Open [notebooks/06_live_prediction.ipynb](notebooks/06_live_prediction.ipynb): a chart of the next 7 days (probability per hour, predicted and actual prices) and a replay of an unseen summer week. Set `LIVE_ROUNDS = None` in the last cell to refresh every minute.
+
+> **Kafka data location:** Kafka stores its log on the `kafka-data` volume (`KAFKA_LOG_DIRS` in `docker-compose.yml`). A Kafka container created before that setting kept its data in `/tmp` inside the container and lost it when re-created. If your topics are empty, delete `data/checkpoints/` and run `python -m src.pipeline --from publish`. MongoDB keeps its data, and the upsert makes the replay idempotent.
 
 ## Repository Structure
 
@@ -114,6 +135,7 @@ src/processing/      Processing Layer: quality checks, Spark batch job MongoDB -
 src/features.py      feature engineering (incl. window features, holidays), shared by training and live scoring
 src/spark.py         shared Spark session (connectors, UTC) and Kafka reader
 src/predict.py       live scoring job: openmeteo.forecast -> models -> predictions.cheap_hours
+src/pipeline.py      runs all steps with one command (python -m src.pipeline), and the live demo
 notebooks/           01_data_sources … 08_story (one per layer/step, executed with outputs)
 models/              trained Spark ML models (regenerated by 05_training, git-ignored)
 data/raw/            raw API responses with fetch metadata (cache, git-ignored)

@@ -63,6 +63,28 @@ def parse_kafka(raw: DataFrame, schema: T.StructType) -> DataFrame:
     return raw.select(F.from_json(F.col("value").cast("string"), schema).alias("v")).select("v.*")
 
 
+def align_to_price_hour(latest: DataFrame) -> DataFrame:
+    """Shift solar radiation so every weather row describes the *price hour* starting at `ts`.
+
+    Time conventions differ between the sources:
+
+    * aWATTar / ENTSO-E: `ts` = **start** of the delivery hour (ts 12:00 = 12:00-13:00).
+    * Open-Meteo `shortwave_radiation`: mean over the **preceding** hour (ts 13:00 = 12:00-13:00).
+    * Open-Meteo temperature, cloud cover, wind: instantaneous values **at** `ts`.
+
+    A plain join on `ts` would pair the price of 12:00-13:00 with the radiation of 11:00-12:00,
+    one hour too early. So the radiation of a price hour is the Open-Meteo value 1 h *later*
+    (window over time per location, exactly +1 h; null if that hour is missing). The
+    instantaneous variables stay at `ts` (the value at the start of the hour).
+
+    Consequence: the last hour of a series (e.g. the end of a 7-day forecast, always a night
+    hour) has no radiation value and is dropped by the completeness rule.
+    """
+    next_hour = (Window.partitionBy("location").orderBy(F.col("ts").cast("long"))
+                 .rangeBetween(HOUR, HOUR))
+    return latest.withColumn("shortwave_radiation", F.first("shortwave_radiation").over(next_hour))
+
+
 @lru_cache
 def holiday_dates(country: str) -> list[date]:
     """Public holidays of one country (national level, `holidays` package) from 2015 to next year.
@@ -90,6 +112,8 @@ def weather_features(wx: DataFrame) -> DataFrame:
     """
     # Upsert semantics from the data contract: keep the latest message per key
     latest = wx.groupBy("location", "ts").agg(*[F.max_by(c, "ingested_at").alias(c) for c in WEATHER_VARS])
+    # Radiation is a mean over the preceding hour -> align it to the price hour starting at ts
+    latest = align_to_price_hour(latest)
     # Keep only complete hours: count the usable locations per hour (window function)
     # and require all of them. Checked on the long table, before the pivot, so the
     # wide table never contains nulls. (A null filter on the 40 wide columns after

@@ -25,7 +25,8 @@ import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window, functions as F
 
 from ..features import (AT_SOLAR, DE_SOLAR, DE_WIND, GRID_COLUMNS, GRID_LOAD_COLUMNS, GRID_RENEWABLE_COLUMNS,
-                        LOCAL_TZ, WEATHER_VARS, holiday_dates, pivot_grid, weather_features)
+                        LOCAL_TZ, WEATHER_VARS, align_to_price_hour, holiday_dates, pivot_grid,
+                        weather_features)
 from ..ingest.config import CURATED_DIR, LOCATIONS
 from ..storage.mongo import WEATHER_ARCHIVE, WEATHER_HISTORICAL_FORECAST, get_spark_with_mongo
 from . import quality
@@ -101,11 +102,13 @@ def _price_windows(df: DataFrame) -> DataFrame:
 def wide_weather(wx: DataFrame) -> DataFrame:
     """Long weather (location x hour) -> one row per hour with per-location and aggregate columns.
 
-    Same rules as `weather_features()`: newest message per key, and only hours where all
+    Same rules as `weather_features()`: newest message per key, radiation aligned to the price
+    hour (`align_to_price_hour`), and only hours where all
     10 locations delivered the 4 model variables (counted with a window over `ts`). Column
     names match the feature table (munich_rad, husum_wind, ...), so EDA findings carry over.
     """
-    latest = wx.groupBy("location", "ts").agg(*[F.max_by(v, "ingested_at").alias(v) for v in WEATHER_VARS])
+    latest = align_to_price_hour(
+        wx.groupBy("location", "ts").agg(*[F.max_by(v, "ingested_at").alias(v) for v in WEATHER_VARS]))
     usable = latest.filter(F.col("location").isin(LOCS)).dropna(subset=WEATHER_VARS)
     complete = (usable.withColumn("n_locations", F.count("*").over(Window.partitionBy("ts")))
                       .filter(F.col("n_locations") == len(LOCS)))

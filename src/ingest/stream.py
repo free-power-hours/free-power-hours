@@ -86,8 +86,9 @@ def _live_entsoe(producer, now: pd.Timestamp, seen_fc: dict, seen_pr: dict) -> s
     return f"entsoe forecast: {n_f} new/changed  entsoe prices: {n_p} new/changed"
 
 
-def live(interval: int) -> None:
-    """Poll aWATTar, the Open-Meteo forecast and ENTSO-E every `interval` seconds.
+def live(interval: int, once: bool = False) -> None:
+    """Poll aWATTar, the Open-Meteo forecast and ENTSO-E every `interval` seconds
+    (`once=True`: a single poll, then return; used by `src.pipeline`).
 
     * Prices: day-ahead prices for tomorrow appear once per day (~13:00 CET);
       only new or changed prices are sent.
@@ -100,7 +101,8 @@ def live(interval: int) -> None:
     seen_prices: dict[pd.Timestamp, float] = {}
     seen_entsoe_fc: dict[tuple, tuple] = {}
     seen_entsoe_pr: dict[tuple, tuple] = {}
-    print(f"Live mode, polling every {interval}s. Ctrl+C to stop.", flush=True)
+    if not once:
+        print(f"Live mode, polling every {interval}s. Ctrl+C to stop.", flush=True)
     while True:
         now = pd.Timestamp.now(tz="UTC")
         parts = []
@@ -130,6 +132,10 @@ def live(interval: int) -> None:
         except Exception as exc:
             parts.append(f"kafka error: {exc}")
         print(f"{now:%Y-%m-%d %H:%M} UTC  " + "  ".join(parts), flush=True)
+        if once:
+            if any("error" in p for p in parts):
+                raise SystemExit("live poll had errors (see above)")
+            return
         time.sleep(interval)
 
 
@@ -143,6 +149,7 @@ def main() -> None:
     b.add_argument("--end", required=True)
     lv = sub.add_parser("live", help="poll APIs and publish continuously")
     lv.add_argument("--interval", type=int, default=900, help="seconds between polls (default 900)")
+    lv.add_argument("--once", action="store_true", help="poll once, then exit")
     args = ap.parse_args()
 
     if args.cmd == "backfill":
@@ -153,7 +160,7 @@ def main() -> None:
         else:
             backfill_openmeteo(args.kind, args.start, args.end)
     else:
-        live(args.interval)
+        live(args.interval, once=args.once)
 
 
 if __name__ == "__main__":
