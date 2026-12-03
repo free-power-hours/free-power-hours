@@ -4,10 +4,10 @@ Reference for the Data Source Layer (`src/ingest/`). All endpoints, locations an
 
 | # | Source | Access | Content | Status |
 |---|---|---|---|---|
-| 1 | aWATTar | REST/JSON, free, no key | Austrian day-ahead spot prices | ✅ implemented |
-| 2 | Open-Meteo | REST/JSON, free, no key, CC BY 4.0 | Hourly weather, 10 AT/DE locations | ✅ implemented |
-| 3 | ENTSO-E Transparency Platform | REST/XML, free security token (in `.env`) | TSO day-ahead load and wind/solar forecasts (AT, DE-LU), AT day-ahead prices | ✅ implemented |
-| 4 | Public holidays (`holidays` package) | Python library | AT and DE holidays as demand features | ✅ implemented (`src/features.py`) |
+| 1 | aWATTar | REST/JSON, free, no key | Austrian day-ahead spot prices | Ready |
+| 2 | Open-Meteo | REST/JSON, free, no key, CC BY 4.0 | Hourly weather, 10 AT/DE locations | Ready |
+| 3 | ENTSO-E Transparency Platform | REST/XML, free security token (in `.env`) | TSO day-ahead load and wind/solar forecasts (AT, DE-LU), AT day-ahead prices | Ready |
+| 4 | Public holidays (`holidays` package) | Python library | AT and DE holidays as demand features | Ready (`src/features.py`) |
 
 ---
 

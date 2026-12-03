@@ -125,7 +125,7 @@ def step_publish() -> None:
     ]
     for topic, args, history_start in jobs:
         n = topic_size(topic)
-        start = history_start if n == 0 else this_year
+        start = history_start
         print(f"\n{topic}: {n:,} messages in Kafka -> backfill from {start}", flush=True)
         run("src.ingest.stream", "backfill", *args, "--start", start, "--end", end)
     # Current live forecast + newest prices/grid forecasts (needed by the scoring step and notebook 06)

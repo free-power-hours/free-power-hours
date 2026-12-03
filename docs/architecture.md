@@ -12,7 +12,7 @@ flowchart LR
         R[("raw cache<br/>data/raw/*.json")]
     end
     subgraph K["Streaming"]
-        T["Kafka topics<br/>awattar.prices<br/>openmeteo.*<br/>entsoe.*"]
+        T["Kafka topics<br/>awattar.prices<br/>openmeteo.*<bvr/>entsoe.*"]
         TP["Kafka topic<br/>predictions.cheap_hours"]
     end
     subgraph ST["② Storage Layer"]
